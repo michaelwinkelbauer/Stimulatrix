@@ -1,0 +1,39 @@
+# Visual Studio and build output
+.vs/
+[Bb]in/
+[Oo]bj/
+[Dd]ebug/
+x64/
+x86/
+packages/
+artifacts/
+.local-build/
+*.user
+*.suo
+*.pdb
+*.cache
+
+# NuGet restores dependencies from packages.config
+*.nupkg
+
+# Local recordings and acquisition output
+[Rr]esults/
+*.avi
+*.mp4
+*.mkv
+*_timing.csv
+*_summary.txt
+acquisition_capture_timing.csv
+run_timing.csv
+run_configuration.txt
+
+# Local settings and temporary files
+settings-v1.xml
+*.tmp
+*.partial
+*.log
+
+# OS metadata
+Thumbs.db
+Desktop.ini
+.DS_Store

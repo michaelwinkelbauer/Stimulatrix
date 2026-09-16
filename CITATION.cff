@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: "If you use Stimulatrix in your research, please cite this software and the manuscript 'Stimulatrix: An open-source automated platform for high-throughput functional characterization of engineered contractile tissues'."
+title: "Stimulatrix: An open-source automated platform for high-throughput functional characterization of engineered contractile tissues"
+type: software
+authors:
+  - family-names: "Chansoria"
+    given-names: "Parth"
+    affiliation: "Institute for Molecular and Translational Medicine, Department of Health Sciences and Technology, ETH Zürich, Schwerzenbach, Switzerland"
+    email: "parth.chansoria@hest.ethz.ch"
+  - family-names: "Katiyar"
+    given-names: "Prateek"
+    affiliation: "AI for Research, Biomedical Research, Novartis, Basel, Switzerland"
+version: 1.0.0
+repository-code: "https://github.com/michaelwinkelbauer/Stimulatrix"
+license: GPL-3.0-only
+keywords:
+  - multiwell imaging
+  - electrical stimulation
+  - motion control
+  - scientific video acquisition
