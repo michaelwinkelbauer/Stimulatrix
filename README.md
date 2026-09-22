@@ -27,7 +27,7 @@ Acquisition does not send electrical-stimulation commands. Each channel retains 
 ## Licence, attribution, and citation
 
 Stimulatrix is licensed under the [GNU General Public License v3.0 only](LICENSE).
-Copyright (C) 2026 Stimulatrix contributors and ETH Zürich. See [NOTICE.md](NOTICE.md), [AUTHORS.md](AUTHORS.md), [CITATION.cff](CITATION.cff), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), and [DEPENDENCY_PROVENANCE.md](DEPENDENCY_PROVENANCE.md).
+© 2026 ETH Zurich. See [NOTICE.md](NOTICE.md), [AUTHORS.md](AUTHORS.md), [CITATION.cff](CITATION.cff), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), and [DEPENDENCY_PROVENANCE.md](DEPENDENCY_PROVENANCE.md).
 
 If you use Stimulatrix in research, please cite the software using the repository's GitHub **Cite this repository** entry and the manuscript *Stimulatrix: An open-source automated platform for high-throughput functional characterization of engineered contractile tissues*. The acknowledgement/citation request complements, but does not replace, the legal licence terms.
 

@@ -10,7 +10,7 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyConfiguration("")]
 [assembly: AssemblyCompany("ETH Zürich")]
 [assembly: AssemblyProduct("Stimulatrix")]
-[assembly: AssemblyCopyright("Copyright © 2026 Stimulatrix contributors and ETH Zürich")]
+[assembly: AssemblyCopyright("© 2026 ETH Zurich")]
 [assembly: AssemblyTrademark("")]
 [assembly: AssemblyCulture("")]
 

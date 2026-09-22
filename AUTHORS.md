@@ -1,14 +1,15 @@
-# Authors and copyright
+# Copyright and creators
 
-Stimulatrix is developed by its contributors in association with ETH Zürich.
+© 2026 ETH Zurich
 
-Software authors:
+## Creators
 
-- Parth Chansoria — Stimulatrix and deep-learning software; ETH Zürich
-- Prateek Katiyar — Stimulatrix and deep-learning software; Novartis
+- Parth Chansoria — Stimulatrix and deep-learning software
+
+## Acknowledgements
+
+- Prateek Katiyar — scientific and technical feedback; no software-code contribution
 
 Correspondence: Parth Chansoria (`parth.chansoria@hest.ethz.ch`).
 
-The Git history records code contributions, and `CITATION.cff` provides the machine-readable software citation.
-
-Copyright (C) 2026 Stimulatrix contributors and ETH Zürich.
+`CITATION.cff` provides the machine-readable software citation.

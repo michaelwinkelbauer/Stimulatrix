@@ -3,7 +3,7 @@
 Stimulatrix is licensed under the GNU General Public License version 3 only
 (GPL-3.0-only). The complete legal terms are in [`LICENSE`](LICENSE).
 
-Copyright (C) 2026 Stimulatrix contributors and ETH Zürich.
+© 2026 ETH Zurich.
 
 Academic acknowledgement and citation are requested when Stimulatrix contributes
 to research, but they are not additional conditions of GPL-3.0-only. Citation
