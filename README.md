@@ -7,7 +7,7 @@ Stimulatrix is a Windows Forms application for automated multiwell-plate imaging
 - Select individual wells, complete rows, or complete plates for acquisition.
 - Control a GRBL-based XY stage and Z-axis shaker over serial connections.
 - Configure six electrical-stimulation channels (two rows on each of three plates), including optional pulse trains.
-- Confirm stimulation start/stop commands with an Arduino Uno handshake and restore controller state with `STATUS ALL` after connecting.
+- Send stimulation commands to the Arduino Uno using the original write-only serial protocol; local indicators show the software's requested schedule and do not represent controller acknowledgements.
 - Select a DirectShow camera mode by its advertised resolution and frame rate.
 - Preserve every captured frame without duplication and calculate the AVI frame rate from the measured capture interval.
 - Record exact UTC and monotonic timestamps for downstream analysis.
@@ -15,14 +15,14 @@ Stimulatrix is a Windows Forms application for automated multiwell-plate imaging
 
 ## Recording and timing
 
-During a video acquisition, the camera callback timestamps each frame and places it in a bounded RAM queue. A dedicated encoder consumes that queue concurrently, writes each accepted frame exactly once, and disposes its bitmap immediately. After capture stops, the AVI rate headers are finalized from the measured first-to-last capture interval. Irregular frame-to-frame intervals cannot be represented by a constant-rate AVI, so the CSV files remain authoritative for scientific timing.
+During video acquisition, the camera callback timestamps each frame and places it in a bounded RAM queue. A spool worker writes the accepted raw frames to a temporary sequential file while capture continues. After capture, one FFV1 encoder assembles the AVI; for plate runs, assembly of a completed well can overlap capture of the next well. Successful finalization removes temporary spool files. The AVI frame rate is calculated from measured capture timing. Because a constant-rate AVI cannot represent irregular frame intervals, `acquisition_timing.csv` remains authoritative for scientific timing.
 
 In addition to the image or AVI files, each full acquisition produces exactly two metadata files:
 
 - `imaging_parameters.txt` — requested imaging, stage, shaker, acquisition settings, plus the measured result and quality counters for every recording.
 - `acquisition_timing.csv` — exact frame index, source index, UTC timestamp, elapsed time, interval, estimated missing-frame count, and measured FPS for every recorded well in one table.
 
-Acquisition does not send electrical-stimulation commands. Each channel retains the state selected before imaging started: channels that were on remain on, and channels that were off remain off. Stimulation state changes only through the dedicated controls or the separate application-shutdown safety stop.
+At the start of each acquisition round, the application sends a stimulation stop command, moves the stage home, then restarts all six stimulation channels in order using their current UI settings before imaging. The restart timestamps are recorded in `imaging_parameters.txt`; frame UTC timestamps are recorded in `acquisition_timing.csv`. This is software-level synchronization over serial commands, not a hardware camera trigger.
 
 ## Licence, attribution, and citation
 
@@ -40,7 +40,7 @@ If you use Stimulatrix in research, please cite the software using the repositor
 - GRBL-compatible motion controller
 - Compatible serial stimulation controller
 
-The matching Arduino Uno sketch and serial protocol are documented in [`firmware/`](firmware/README.md). Upload that firmware before using the handshake-enabled application. An acknowledgement confirms that the Uno accepted and armed a channel; it is not an electrical measurement at the electrodes.
+The matching Arduino Uno sketch and serial protocol are documented in [`firmware/`](firmware/README.md). The application sends newline-terminated stimulation commands and does not query status or wait for acknowledgements.
 
 NuGet dependencies are declared in `XYImagerWinForms/packages.config` and are restored during development; the `packages/` directory is intentionally not committed.
 

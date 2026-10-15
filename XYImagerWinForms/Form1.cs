@@ -27,9 +27,7 @@ namespace XYImagerWinForms
 
         // Serialize stimulation writes so commands for channels A through F cannot interleave.
         private readonly object stimWriteLock = new object();
-        private const int StimHandshakeAttempts = 3;
-        private const int StimHandshakeTimeoutMs = 750;
-        private string lastStimHandshakeResponse = string.Empty;
+        private string lastStimWriteError = string.Empty;
 
         // ===== Main camera / video =====
         FilterInfoCollection videoDevices;
@@ -69,6 +67,17 @@ namespace XYImagerWinForms
         private Task activeManualStageTask = null;
         private bool shutdownStarted = false;
         private bool shutdownComplete = false;
+
+        // Jog clicks are queued so rapid X/Y clicks are executed in order instead
+        // of being rejected while the previous GRBL move is still in progress.
+        private sealed class JogRequest
+        {
+            public string Axis;
+            public double Distance;
+        }
+        private readonly Queue<JogRequest> jogQueue = new Queue<JogRequest>();
+        private readonly object jogQueueLock = new object();
+        private bool jogQueuePumpActive = false;
 
         private enum AcquisitionState
         {
@@ -187,6 +196,11 @@ namespace XYImagerWinForms
             try { repeatCts?.Cancel(); } catch { }
             try { manualStageCts?.Cancel(); } catch { }
             try { shakerRunCts?.Cancel(); } catch { }
+            lock (jogQueueLock)
+            {
+                jogQueue.Clear();
+                jogQueuePumpActive = false;
+            }
             shakerUserEnabled = false;
 
             // Stop stimulation immediately using the existing command strings/protocol.
@@ -1013,26 +1027,27 @@ namespace XYImagerWinForms
             }
             if (stimSerialPort == null || !stimSerialPort.IsOpen)
             {
-                stimSerialPort = new SerialPort(comboBoxStimSerial.Text, 115200);
-                stimSerialPort.NewLine = "\n";
-                stimSerialPort.WriteTimeout = 500;
-                stimSerialPort.ReadTimeout = 100;
-                stimSerialPort.DtrEnable = false;
-                stimSerialPort.RtsEnable = false;
+                buttonStimConnect.Enabled = false;
                 try
                 {
+                    stimSerialPort = new SerialPort(comboBoxStimSerial.Text, 115200);
+                    stimSerialPort.NewLine = "\n";
+                    stimSerialPort.WriteTimeout = 500;
+                    stimSerialPort.DtrEnable = false;
+                    stimSerialPort.RtsEnable = false;
                     stimSerialPort.Open();
-                    // An Uno may reset when its serial connection is opened. Allow the
-                    // bootloader and setup() to finish before querying channel state.
-                    Thread.Sleep(1500);
-                    if (SynchronizeStimIndicatorsFromController())
-                        toolStripStatusLabel1.Text = "Stimulation controller connected and verified on " + comboBoxStimSerial.Text;
-                    else
-                        toolStripStatusLabel1.Text = "Stimulation controller connected, but STATUS handshake failed: " + lastStimHandshakeResponse;
+                    // Original controller protocol: opening the port is the only
+                    // connection step. Commands are sent without ACK/STATUS queries.
+                    SetAllStimIndicators(IndicatorColor.IdleGray);
+                    toolStripStatusLabel1.Text = "Stimulation controller connected on " + comboBoxStimSerial.Text;
                 }
                 catch (Exception ex)
                 {
                     toolStripStatusLabel1.Text = "Stimulation serial error: " + ex.Message;
+                }
+                finally
+                {
+                    buttonStimConnect.Enabled = true;
                 }
             }
         }
@@ -1042,101 +1057,28 @@ namespace XYImagerWinForms
         // ==========================================================
         private bool StimWriteLineSafe(string lineNoNewline)
         {
-            string expected = ExpectedStimResponse(lineNoNewline);
-            return StimExchange(lineNoNewline, response =>
-                response.Equals(expected, StringComparison.OrdinalIgnoreCase));
-        }
-
-        private static string ExpectedStimResponse(string command)
-        {
-            string trimmed = (command ?? string.Empty).Trim();
-            if (trimmed.Equals("STOP", StringComparison.OrdinalIgnoreCase)) return "ACK ALL STOPPED";
-            if (trimmed.StartsWith("STOP", StringComparison.OrdinalIgnoreCase) && trimmed.Length == 5)
-                return "ACK " + char.ToUpperInvariant(trimmed[4]) + " STOPPED";
-            if (trimmed.Length > 0 && trimmed[0] >= 'A' && trimmed[0] <= 'F')
-                return "ACK " + trimmed[0] + " ARMED";
-            return "ACK";
-        }
-
-        private bool StimExchange(string command, Func<string, bool> responseMatches)
-        {
-            if (string.IsNullOrWhiteSpace(command)) return false;
+            if (string.IsNullOrWhiteSpace(lineNoNewline)) return false;
             lock (stimWriteLock)
             {
                 if (stimSerialPort == null || !stimSerialPort.IsOpen)
                 {
-                    lastStimHandshakeResponse = "serial port is not open";
+                    lastStimWriteError = "serial port is not open";
                     return false;
                 }
-
-                for (int attempt = 1; attempt <= StimHandshakeAttempts; attempt++)
+                try
                 {
-                    try
-                    {
-                        stimSerialPort.DiscardInBuffer();
-                        stimSerialPort.WriteLine(command);
-                        try { stimSerialPort.BaseStream.Flush(); } catch { }
-
-                        var timeout = System.Diagnostics.Stopwatch.StartNew();
-                        while (timeout.ElapsedMilliseconds < StimHandshakeTimeoutMs)
-                        {
-                            string response;
-                            try { response = stimSerialPort.ReadLine().Trim(); }
-                            catch (TimeoutException) { continue; }
-
-                            if (response.StartsWith("ERR ", StringComparison.OrdinalIgnoreCase))
-                            {
-                                lastStimHandshakeResponse = response;
-                                return false;
-                            }
-                            if (responseMatches(response))
-                            {
-                                lastStimHandshakeResponse = response;
-                                return true;
-                            }
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        lastStimHandshakeResponse = ex.Message;
-                    }
+                    // Do not read from the controller here. The original firmware
+                    // protocol is write-only and does not require acknowledgements.
+                    stimSerialPort.WriteLine(lineNoNewline.Trim());
+                    try { stimSerialPort.BaseStream.Flush(); } catch { }
+                    return true;
                 }
-
-                lastStimHandshakeResponse = "no matching response after 3 attempts";
-                return false;
+                catch (Exception ex)
+                {
+                    lastStimWriteError = ex.Message;
+                    return false;
+                }
             }
-        }
-
-        private bool SynchronizeStimIndicatorsFromController()
-        {
-            string states = null;
-            bool received = StimExchange("STATUS ALL", response =>
-            {
-                if (!response.StartsWith("STATE ALL ", StringComparison.OrdinalIgnoreCase)) return false;
-                states = response;
-                return true;
-            });
-
-            if (!received || string.IsNullOrWhiteSpace(states))
-            {
-                SetAllStimIndicators(IndicatorColor.UnknownOrange);
-                return false;
-            }
-
-            string[] fields = states.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-            for (int index = 2; index < fields.Length; index++)
-            {
-                string[] pair = fields[index].Split('=');
-                if (pair.Length != 2 || pair[0].Length != 1) continue;
-                int channelIndex = char.ToUpperInvariant(pair[0][0]) - 'A';
-                if (channelIndex < 0 || channelIndex > 5) continue;
-                StimChannel channel = (StimChannel)channelIndex;
-                SafeSetIndicator(GetStimPanel(channel),
-                    pair[1].Equals("ARMED", StringComparison.OrdinalIgnoreCase)
-                        ? IndicatorColor.ActiveGreen
-                        : IndicatorColor.IdleGray);
-            }
-            return true;
         }
 
         private void SetAllStimIndicators(IndicatorColor color)
@@ -1295,6 +1237,36 @@ namespace XYImagerWinForms
                 showStatus: true);
         }
 
+        private async Task StartAllStimulationFromUiAsync(CancellationToken token)
+        {
+            if (stimSerialPort == null || !stimSerialPort.IsOpen)
+            {
+                toolStripStatusLabel1.Text = "Stimulation port not open; proceeding with imaging only.";
+                return;
+            }
+
+            // Restart each channel from its current UI settings in a fixed order.
+            // A short spacing keeps the Arduino line parser reliable for channel F.
+            const int commandSpacingMs = 60;
+            var channels = new[]
+            {
+                Tuple.Create(StimChannel.P1A, textBoxFreqP1A, textBoxPulseP1A, textBoxDurP1A, textBoxIntP1A, 'A', "STOPA"),
+                Tuple.Create(StimChannel.P1B, textBoxFreqP1B, textBoxPulseP1B, textBoxDurP1B, textBoxIntP1B, 'B', "STOPB"),
+                Tuple.Create(StimChannel.P2A, textBoxFreqP2A, textBoxPulseP2A, textBoxDurP2A, textBoxIntP2A, 'C', "STOPC"),
+                Tuple.Create(StimChannel.P2B, textBoxFreqP2B, textBoxPulseP2B, textBoxDurP2B, textBoxIntP2B, 'D', "STOPD"),
+                Tuple.Create(StimChannel.P3A, textBoxFreqP3A, textBoxPulseP3A, textBoxDurP3A, textBoxIntP3A, 'E', "STOPE"),
+                Tuple.Create(StimChannel.P3B, textBoxFreqP3B, textBoxPulseP3B, textBoxDurP3B, textBoxIntP3B, 'F', "STOPF")
+            };
+
+            foreach (var channel in channels)
+            {
+                token.ThrowIfCancellationRequested();
+                StartStim(channel.Item1, channel.Item2, channel.Item3, channel.Item4,
+                    channel.Item5, channel.Item6, channel.Item7);
+                await Task.Delay(commandSpacingMs, token);
+            }
+        }
+
         private void StartStimInternal(
             StimChannel ch,
             string freq,
@@ -1321,24 +1293,24 @@ namespace XYImagerWinForms
             // Stop any existing PC-side schedule on this channel before starting new
             CancelStimScheduleIfAny(ch);
             TryStopBlinkRegimen(ch);
-            SafeSetIndicator(GetStimPanel(ch), IndicatorColor.UnknownOrange);
+            SafeSetIndicator(GetStimPanel(ch), IndicatorColor.IdleGray);
 
             if (!pulseTrainEnabled)
             {
                 // Send once; Arduino handles its own cycle/interval
                 string cmd = protocol.ToWireLine(arduinoChannelLetter, zeroInterval: false);
-                bool confirmed = StimWriteLineSafe(cmd);
-                if (confirmed)
+                bool sent = StimWriteLineSafe(cmd);
+                if (sent)
                 {
                     TryStartBlinkRegimen(ch, protocol.FrequencyText, protocol.PulseText,
                         protocol.DurationText, protocol.IntervalText, false, trainWidthSec, trainGapSec);
-                    if (showStatus) toolStripStatusLabel1.Text = "Confirmed: " + lastStimHandshakeResponse;
+                    if (showStatus) toolStripStatusLabel1.Text = "Sent: " + cmd;
                 }
                 else
                 {
                     TryStopBlinkRegimen(ch);
-                    SafeSetIndicator(GetStimPanel(ch), IndicatorColor.UnknownOrange);
-                    if (showStatus) toolStripStatusLabel1.Text = ch + " start not confirmed: " + lastStimHandshakeResponse;
+                    SafeSetIndicator(GetStimPanel(ch), IndicatorColor.ActiveRed);
+                    if (showStatus) toolStripStatusLabel1.Text = ch + " command failed: " + lastStimWriteError;
                 }
                 return;
             }
@@ -1373,8 +1345,8 @@ namespace XYImagerWinForms
                             if (!StimWriteLineSafe(cmdOn))
                             {
                                 TryStopBlinkRegimen(ch);
-                                SafeSetIndicator(GetStimPanel(ch), IndicatorColor.UnknownOrange);
-                                SetStimStatusTextSafe(ch + " pulse train start not confirmed: " + lastStimHandshakeResponse);
+                                SafeSetIndicator(GetStimPanel(ch), IndicatorColor.ActiveRed);
+                                SetStimStatusTextSafe(ch + " pulse train start failed: " + lastStimWriteError);
                                 return;
                             }
                             if (!indicatorStarted)
@@ -1382,7 +1354,7 @@ namespace XYImagerWinForms
                                 TryStartBlinkRegimen(ch, protocol.FrequencyText, protocol.PulseText,
                                     protocol.DurationText, protocol.IntervalText, true, trainWidthSec, trainGapSec);
                                 indicatorStarted = true;
-                                SetStimStatusTextSafe("Confirmed: " + lastStimHandshakeResponse);
+                                SetStimStatusTextSafe(ch + " pulse train started.");
                             }
 
                             try { await Task.Delay((int)Math.Round(onMs), ct); } catch (TaskCanceledException) { break; }
@@ -1390,8 +1362,8 @@ namespace XYImagerWinForms
                             if (!ct.IsCancellationRequested && !StimWriteLineSafe(stopCommand))
                             {
                                 TryStopBlinkRegimen(ch);
-                                SafeSetIndicator(GetStimPanel(ch), IndicatorColor.UnknownOrange);
-                                SetStimStatusTextSafe(ch + " pulse train stop not confirmed: " + lastStimHandshakeResponse);
+                                SafeSetIndicator(GetStimPanel(ch), IndicatorColor.ActiveRed);
+                                SetStimStatusTextSafe(ch + " pulse train stop failed: " + lastStimWriteError);
                                 return;
                             }
 
@@ -1408,8 +1380,8 @@ namespace XYImagerWinForms
                         if (!ct.IsCancellationRequested && !StimWriteLineSafe(stopCommand))
                         {
                             TryStopBlinkRegimen(ch);
-                            SafeSetIndicator(GetStimPanel(ch), IndicatorColor.UnknownOrange);
-                            SetStimStatusTextSafe(ch + " cycle stop not confirmed: " + lastStimHandshakeResponse);
+                            SafeSetIndicator(GetStimPanel(ch), IndicatorColor.ActiveRed);
+                            SetStimStatusTextSafe(ch + " cycle stop failed: " + lastStimWriteError);
                             return;
                         }
 
@@ -1431,12 +1403,12 @@ namespace XYImagerWinForms
                 catch (Exception ex)
                 {
                     TryStopBlinkRegimen(ch);
-                    SafeSetIndicator(GetStimPanel(ch), IndicatorColor.UnknownOrange);
+                    SafeSetIndicator(GetStimPanel(ch), IndicatorColor.ActiveRed);
                     SetStimStatusTextSafe(ch + " pulse train error: " + ex.Message);
                 }
             }, ct);
 
-            if (showStatus) toolStripStatusLabel1.Text = $"Waiting for {ch} pulse-train handshake...";
+            if (showStatus) toolStripStatusLabel1.Text = $"Pulse train scheduled for {ch}.";
         }
 
         private void StopStim(StimChannel ch, string stopCommand)
@@ -1444,14 +1416,14 @@ namespace XYImagerWinForms
             // Stop any PC-side pulse-train scheduling
             CancelStimScheduleIfAny(ch);
 
-            bool confirmed = StimWriteLineSafe(stopCommand);
+            bool sent = StimWriteLineSafe(stopCommand);
             TryStopBlinkRegimen(ch);
-            if (confirmed)
-                toolStripStatusLabel1.Text = "Confirmed: " + lastStimHandshakeResponse;
+            if (sent)
+                toolStripStatusLabel1.Text = "Sent: " + stopCommand;
             else
             {
-                SafeSetIndicator(GetStimPanel(ch), IndicatorColor.UnknownOrange);
-                toolStripStatusLabel1.Text = ch + " stop not confirmed: " + lastStimHandshakeResponse;
+                SafeSetIndicator(GetStimPanel(ch), IndicatorColor.ActiveRed);
+                toolStripStatusLabel1.Text = ch + " stop command failed: " + lastStimWriteError;
             }
         }
 
@@ -1470,14 +1442,13 @@ namespace XYImagerWinForms
                 SetBlinkCts(ch, null);
             }
 
-            // One controller-wide command provides one unambiguous acknowledgement.
-            bool confirmed = StimWriteLineSafe("STOP");
+            bool sent = StimWriteLineSafe("STOP");
 
-            if (setIndicatorsGray && confirmed)
+            if (setIndicatorsGray && sent)
             {
                 SetAllStimIndicators(IndicatorColor.IdleGray);
             }
-            else if (!confirmed) SetAllStimIndicators(IndicatorColor.UnknownOrange);
+            else if (!sent) SetAllStimIndicators(IndicatorColor.ActiveRed);
         }
 
         private void buttonStartStimA_Click(object sender, EventArgs e) =>
@@ -1580,10 +1551,62 @@ namespace XYImagerWinForms
             return jog;
         }
 
-        private async void buttonLeft_Click(object sender, EventArgs e) => await JogAxisAsync("X", -GetJogDistance());
-        private async void buttonRight_Click(object sender, EventArgs e) => await JogAxisAsync("X", GetJogDistance());
-        private async void buttonUp_Click(object sender, EventArgs e) => await JogAxisAsync("Y", GetJogDistance());
-        private async void buttonDown_Click(object sender, EventArgs e) => await JogAxisAsync("Y", -GetJogDistance());
+        private void buttonLeft_Click(object sender, EventArgs e) => QueueJog("X", -GetJogDistance());
+        private void buttonRight_Click(object sender, EventArgs e) => QueueJog("X", GetJogDistance());
+        private void buttonUp_Click(object sender, EventArgs e) => QueueJog("Y", GetJogDistance());
+        private void buttonDown_Click(object sender, EventArgs e) => QueueJog("Y", -GetJogDistance());
+
+        private void QueueJog(string axis, double distance)
+        {
+            if (shutdownStarted) return;
+
+            bool startPump = false;
+            lock (jogQueueLock)
+            {
+                if (shutdownStarted) return;
+                jogQueue.Enqueue(new JogRequest { Axis = axis, Distance = distance });
+                if (!jogQueuePumpActive)
+                {
+                    jogQueuePumpActive = true;
+                    startPump = true;
+                }
+            }
+
+            if (startPump)
+                _ = DrainJogQueueAsync();
+        }
+
+        private async Task DrainJogQueueAsync()
+        {
+            while (true)
+            {
+                JogRequest request;
+                lock (jogQueueLock)
+                {
+                    if (shutdownStarted || jogQueue.Count == 0)
+                    {
+                        jogQueue.Clear();
+                        jogQueuePumpActive = false;
+                        return;
+                    }
+                    request = jogQueue.Dequeue();
+                }
+
+                try
+                {
+                    await JogAxisAsync(request.Axis, request.Distance);
+                }
+                catch (OperationCanceledException)
+                {
+                    if (shutdownStarted) return;
+                    toolStripStatusLabel1.Text = "Jog move cancelled.";
+                }
+                catch (Exception ex)
+                {
+                    toolStripStatusLabel1.Text = "Jog move failed: " + ex.Message;
+                }
+            }
+        }
 
         private async Task JogAxisAsync(string axis, double value)
         {
@@ -1897,15 +1920,33 @@ namespace XYImagerWinForms
             WriteImagingParameters(runSubfolder, recordingDuration, selectedWells.Select(w => w.name));
 
             var recordingFailures = new List<string>();
+            var pendingAssemblies = new List<Tuple<string, string, double, VideoRecordingResult>>();
             try
             {
-                // Acquisition deliberately does not send stimulation commands. Every
-                // channel retains the state selected by the user before imaging started.
+                bool restartStimulation = stimSerialPort != null && stimSerialPort.IsOpen;
+                if (restartStimulation)
+                {
+                    toolStripStatusLabel1.Text = "Resetting stimulation timing for acquisition...";
+                    StopAllStimulation(setIndicatorsGray: true);
+                    await Task.Delay(120, token);
+                }
 
                 toolStripStatusLabel1.Text = "Moving to home position (0,0) before acquisition...";
                 if (!await MoveToPositionAsync(0, 0, token))
                     throw new IOException("Stage failed to reach software zero.");
                 token.ThrowIfCancellationRequested();
+
+                if (restartStimulation && stimSerialPort != null && stimSerialPort.IsOpen)
+                {
+                    DateTime stimulationRestartUtc = DateTime.UtcNow;
+                    toolStripStatusLabel1.Text = "Restarting stimulation from current settings...";
+                    await StartAllStimulationFromUiAsync(token);
+                    AppendStimulationRestartMetadata(
+                        runSubfolder,
+                        stimulationRestartUtc,
+                        DateTime.UtcNow,
+                        runTimingClock == null ? double.NaN : runTimingClock.Elapsed.TotalMilliseconds);
+                }
 
                 toolStripStatusLabel1.Text = "Starting acquisition...";
                 foreach (var item in selectedWells)
@@ -1950,15 +1991,10 @@ namespace XYImagerWinForms
                         try
                         {
                             VideoRecordingResult result = await RecordVideoWithPreviewFreeze(
-                                fileName, recordingDuration, selectedCamera, token);
-                            AppendRecordingTimingToAcquisitionCsv(
-                                runSubfolder,
-                                wellName,
-                                Path.GetFileName(fileName),
-                                recordingStartElapsedMs,
-                                result);
-                            AppendRecordingParameters(
-                                runSubfolder, wellName, Path.GetFileName(fileName), result, null);
+                                fileName, recordingDuration, selectedCamera, token, true);
+                            if (!result.CaptureComplete && !result.Success)
+                                throw new InvalidOperationException(result.ErrorMessage ?? "Capture did not complete.");
+                            pendingAssemblies.Add(Tuple.Create(wellName, Path.GetFileName(fileName), recordingStartElapsedMs, result));
                         }
                         catch (OperationCanceledException) { throw; }
                         catch (Exception ex)
@@ -1975,6 +2011,22 @@ namespace XYImagerWinForms
                 toolStripStatusLabel1.Text = "Moving to parking position...";
                 if (!await MoveToPositionAsync(700, -35, token))
                     throw new IOException("Stage failed to reach the parking position.");
+
+                foreach (Tuple<string, string, double, VideoRecordingResult> pending in pendingAssemblies)
+                {
+                    VideoRecordingResult result = pending.Item4.FinalizationTask != null
+                        ? await pending.Item4.FinalizationTask
+                        : pending.Item4;
+                    if (!result.Success)
+                    {
+                        recordingFailures.Add(pending.Item1 + ": " + (result.ErrorMessage ?? "AVI assembly failed."));
+                        AppendRecordingParameters(runSubfolder, pending.Item1, pending.Item2, result, result.ErrorMessage);
+                        continue;
+                    }
+                    AppendRecordingTimingToAcquisitionCsv(runSubfolder, pending.Item1, pending.Item2, pending.Item3, result);
+                    AppendRecordingParameters(runSubfolder, pending.Item1, pending.Item2, result, null);
+                }
+
                 toolStripStatusLabel1.Text = "Sequence complete! (Parked)";
 
                 if (recordingFailures.Count > 0)
@@ -2247,7 +2299,8 @@ namespace XYImagerWinForms
             string fileName,
             int seconds,
             int selectedCamera,
-            CancellationToken cancellationToken = default(CancellationToken))
+            CancellationToken cancellationToken = default(CancellationToken),
+            bool deferAssembly = false)
         {
             bool resumeIncubatorPreview = videoSource2 != null && videoSource2.IsRunning;
             if (videoSource != null)
@@ -2264,7 +2317,7 @@ namespace XYImagerWinForms
             try
             {
                 VideoRecordingResult result = await RecordScientificVideoAsync(
-                    fileName, seconds, selectedCamera, cancellationToken);
+                    fileName, seconds, selectedCamera, cancellationToken, deferAssembly);
 
                 toolStripStatusLabel1.Text = string.Format(
                     "Recorded {0} frames; actual {1:F2} fps; estimated missing {2}; buffer drops {3}; copy failures {4}.",
@@ -2493,7 +2546,7 @@ namespace XYImagerWinForms
             }
         }
 
-        private enum IndicatorColor { IdleGray, ActiveGreen, ActiveRed, UnknownOrange }
+        private enum IndicatorColor { IdleGray, ActiveGreen, ActiveRed }
 
         private void SafeSetIndicator(Panel p, IndicatorColor color)
         {
@@ -2502,7 +2555,6 @@ namespace XYImagerWinForms
             Color target =
                 (color == IndicatorColor.ActiveGreen) ? Color.LimeGreen :
                 (color == IndicatorColor.ActiveRed) ? Color.Red :
-                (color == IndicatorColor.UnknownOrange) ? Color.DarkOrange :
                 Color.DimGray;
 
             if (p.InvokeRequired)

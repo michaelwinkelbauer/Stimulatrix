@@ -218,7 +218,8 @@ namespace XYImagerWinForms
             string fileName,
             int seconds,
             int selectedCamera,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            bool deferAssembly = false)
         {
             if (videoDevices == null || selectedCamera < 0 || selectedCamera >= videoDevices.Count)
                 throw new InvalidOperationException("No well camera is selected.");
@@ -231,7 +232,8 @@ namespace XYImagerWinForms
                 fileName,
                 seconds,
                 lockExposureForRecording,
-                cancellationToken);
+                cancellationToken,
+                deferAssembly);
         }
 
         private void BeginAcquisitionTiming(string folder)
@@ -281,6 +283,21 @@ namespace XYImagerWinForms
             }
         }
 
+        private static void AppendStimulationRestartMetadata(
+            string runFolder,
+            DateTime restartStartedUtc,
+            DateTime restartCompletedUtc,
+            double restartCompletedElapsedMs)
+        {
+            string path = Path.Combine(runFolder, "imaging_parameters.txt");
+            using (var writer = new StreamWriter(path, true))
+            {
+                writer.WriteLine("stimulation_restart_started_utc=" + restartStartedUtc.ToString("O", CultureInfo.InvariantCulture));
+                writer.WriteLine("stimulation_restart_completed_utc=" + restartCompletedUtc.ToString("O", CultureInfo.InvariantCulture));
+                writer.WriteLine("stimulation_restart_completed_elapsed_ms=" + restartCompletedElapsedMs.ToString("F3", CultureInfo.InvariantCulture));
+            }
+        }
+
         private static string CsvCell(string value)
         {
             value = value ?? string.Empty;
@@ -319,7 +336,7 @@ namespace XYImagerWinForms
                 metadata.WriteLine("plate_offset_x_mm=" + string.Join(",", plateOffsetX.Select(v => v.ToString(CultureInfo.InvariantCulture))));
                 metadata.WriteLine("plate_offset_y_mm=" + string.Join(",", plateOffsetY.Select(v => v.ToString(CultureInfo.InvariantCulture))));
                 metadata.WriteLine("acquisition_order=" + string.Join(",", acquisitionOrder));
-                metadata.WriteLine("stimulation_state_policy=unchanged_by_acquisition");
+                metadata.WriteLine("stimulation_state_policy=restart_all_channels_from_current_ui_settings_before_each_acquisition_round");
             }
         }
 
@@ -334,12 +351,15 @@ namespace XYImagerWinForms
             using (var metadata = new StreamWriter(Path.Combine(folder, "imaging_parameters.txt"), true))
             {
                 metadata.WriteLine(prefix + "video_file=" + videoFileName);
-                metadata.WriteLine(prefix + "status=" + (result == null ? "failed" : "success"));
+                metadata.WriteLine(prefix + "status=" + (result == null || !result.Success ? "failed" : "success"));
                 if (result == null)
                 {
                     metadata.WriteLine(prefix + "error=" + SanitizeLogValue(error));
                     return;
                 }
+
+                if (!result.Success)
+                    metadata.WriteLine(prefix + "error=" + SanitizeLogValue(error ?? result.ErrorMessage));
 
                 metadata.WriteLine(prefix + "actual_recorded_fps=" + result.ActualFps.ToString("F6", CultureInfo.InvariantCulture));
                 metadata.WriteLine(prefix + "encoded_video_fps=" +
@@ -352,6 +372,8 @@ namespace XYImagerWinForms
                 metadata.WriteLine(prefix + "software_queue_overflow_drops=" + result.QueueOverflowDrops.ToString(CultureInfo.InvariantCulture));
                 metadata.WriteLine(prefix + "software_frame_copy_failures=" + result.FrameCopyFailures.ToString(CultureInfo.InvariantCulture));
                 metadata.WriteLine(prefix + "peak_ram_buffered_frames=" + result.PeakBufferedFrames.ToString(CultureInfo.InvariantCulture));
+                metadata.WriteLine(prefix + "video_file_size_bytes=" + result.VideoFileSizeBytes.ToString(CultureInfo.InvariantCulture));
+                metadata.WriteLine(prefix + "actual_data_rate_bits_per_second=" + result.ActualDataRateBitsPerSecond.ToString("F3", CultureInfo.InvariantCulture));
                 metadata.WriteLine(prefix + "exposure_lock_requested=" + result.ExposureLockRequested);
                 metadata.WriteLine(prefix + "exposure_locked_manual=" + result.ExposureLocked);
                 metadata.WriteLine(prefix + "exposure_value=" + result.ExposureValue.ToString(CultureInfo.InvariantCulture));

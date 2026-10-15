@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Threading.Tasks;
 using AForge.Video.DirectShow;
 
 namespace XYImagerWinForms
@@ -72,6 +73,14 @@ namespace XYImagerWinForms
         public bool ExposureLockRequested { get; set; }
         public bool ExposureLocked { get; set; }
         public int ExposureValue { get; set; }
+        public bool CaptureComplete { get; set; }
+        public bool Success { get; set; }
+        public string ErrorMessage { get; set; }
+        public string RawSpoolPath { get; set; }
+        public string CaptureTimingPath { get; set; }
+        public Task<VideoRecordingResult> FinalizationTask { get; set; }
+        public long VideoFileSizeBytes { get; set; }
+        public double ActualDataRateBitsPerSecond { get; set; }
     }
 
     internal sealed class VideoFrameTiming
